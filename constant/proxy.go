@@ -1,6 +1,7 @@
 package constant
 
 const (
+	TypeMieru              = "mieru"
 	TypeTun                = "tun"
 	TypeRedirect           = "redirect"
 	TypeTProxy             = "tproxy"
@@ -110,6 +111,8 @@ func ProxyDisplayName(proxyType string) string {
 		return "OpenVPN Server"
 	case TypeTailscale:
 		return "Tailscale"
+	case TypeMieru:
+		return "Mieru"
 	case TypeCloudflared:
 		return "Cloudflared"
 	case TypeSelector:
