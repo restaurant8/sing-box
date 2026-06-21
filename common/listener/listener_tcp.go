@@ -20,6 +20,8 @@ import (
 	"github.com/pires/go-proxyproto"
 )
 
+const proxyHeaderTimeout = 5 * time.Second
+
 func (l *Listener) ListenTCP() (net.Listener, error) {
 	var err error
 	bindAddr := M.SocksaddrFrom(l.listenOptions.Listen.Build(netip.AddrFrom4([4]byte{127, 0, 0, 1})), l.listenOptions.ListenPort)
@@ -92,7 +94,7 @@ func (l *Listener) ListenTCP() (net.Listener, error) {
 		acceptNoHeader := l.listenOptions.ProxyProtocolAcceptNoHeader
 		tcpListener = &proxyproto.Listener{
 			Listener:          tcpListener,
-			ReadHeaderTimeout: 5 * time.Second,
+			ReadHeaderTimeout: proxyHeaderTimeout,
 			ConnPolicy: func(proxyproto.ConnPolicyOptions) (proxyproto.Policy, error) {
 				if acceptNoHeader {
 					return proxyproto.USE, nil
@@ -108,10 +110,7 @@ func (l *Listener) ListenTCP() (net.Listener, error) {
 
 func (l *Listener) loopTCPIn() {
 	tcpListener := l.tcpListener
-	var (
-		metadata    adapter.InboundContext
-		acceptDelay time.Duration
-	)
+	var acceptDelay time.Duration
 	for {
 		conn, err := tcpListener.Accept()
 		if err != nil {
@@ -134,12 +133,26 @@ func (l *Listener) loopTCPIn() {
 			return
 		}
 		acceptDelay = 0
-		//nolint:staticcheck
-		metadata.InboundDetour = l.listenOptions.Detour
-		metadata.Source = M.SocksaddrFromNet(conn.RemoteAddr()).Unwrap()
-		metadata.OriginDestination = M.SocksaddrFromNet(conn.LocalAddr()).Unwrap()
-		ctx := log.ContextWithNewID(l.ctx)
-		l.logger.InfoContext(ctx, "inbound connection from ", metadata.Source)
-		go l.connHandler.NewConnection(ctx, conn, metadata, nil)
+		go l.handleTCP(conn)
 	}
+}
+
+func (l *Listener) handleTCP(conn net.Conn) {
+	if proxy, ok := conn.(*proxyproto.Conn); ok {
+		// Read(nil) processes the header without consuming application bytes.
+		// RemoteAddr alone hides parse errors. USE treats timeouts as direct
+		// connections, so enforce the deadline here even in compatibility mode.
+		deadline := time.Now().Add(proxyHeaderTimeout)
+		if _, err := proxy.Read(nil); err != nil || !time.Now().Before(deadline) {
+			conn.Close()
+			return
+		}
+	}
+	ctx := log.ContextWithNewID(l.ctx)
+	var metadata adapter.InboundContext
+	metadata.InboundDetour = l.listenOptions.Detour
+	metadata.Source = M.SocksaddrFromNet(conn.RemoteAddr()).Unwrap()
+	metadata.OriginDestination = M.SocksaddrFromNet(conn.LocalAddr()).Unwrap()
+	l.logger.InfoContext(ctx, "inbound connection from ", metadata.Source)
+	l.connHandler.NewConnection(ctx, conn, metadata, nil)
 }
