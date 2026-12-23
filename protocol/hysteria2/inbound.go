@@ -11,16 +11,17 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
-	"github.com/sagernet/sing-box/adapter/inbound"
+	inboundAdapter "github.com/sagernet/sing-box/adapter/inbound"
 	"github.com/sagernet/sing-box/common/dialer"
 	"github.com/sagernet/sing-box/common/listener"
 	"github.com/sagernet/sing-box/common/tls"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-box/protocol/internal/quicserver/hysteria2"
 	qtls "github.com/sagernet/sing-quic"
 	"github.com/sagernet/sing-quic/hysteria"
-	"github.com/sagernet/sing-quic/hysteria2"
+	hy2 "github.com/sagernet/sing-quic/hysteria2"
 	"github.com/sagernet/sing-quic/hysteria2/realm"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/auth"
@@ -31,18 +32,17 @@ import (
 	"github.com/sagernet/sing/service/filemanager"
 )
 
-func RegisterInbound(registry *inbound.Registry) {
-	inbound.Register[option.Hysteria2InboundOptions](registry, C.TypeHysteria2, NewInbound)
+func RegisterInbound(registry *inboundAdapter.Registry) {
+	inboundAdapter.Register[option.Hysteria2InboundOptions](registry, C.TypeHysteria2, NewInbound)
 }
 
 type Inbound struct {
-	inbound.Adapter
-	router       adapter.Router
-	logger       log.ContextLogger
-	listener     *listener.Listener
-	tlsConfig    tls.ServerConfig
-	service      *hysteria2.Service[int]
-	userNameList []string
+	inboundAdapter.Adapter
+	router    adapter.Router
+	logger    log.ContextLogger
+	listener  *listener.Listener
+	tlsConfig tls.ServerConfig
+	service   *hysteria2.Service[inboundAdapter.User]
 }
 
 func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.Hysteria2InboundOptions) (adapter.Inbound, error) {
@@ -61,9 +61,9 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 			return nil, E.New("missing obfs password")
 		}
 		switch options.Obfs.Type {
-		case hysteria2.ObfsTypeSalamander:
+		case hy2.ObfsTypeSalamander:
 			salamanderPassword = options.Obfs.Password
-		case hysteria2.ObfsTypeGecko:
+		case hy2.ObfsTypeGecko:
 			geckoPassword = options.Obfs.Password
 			geckoMinPacketSize = options.Obfs.GeckoOptions.MinPacketSize
 			geckoMaxPacketSize = options.Obfs.GeckoOptions.MaxPacketSize
@@ -114,7 +114,7 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 		}
 	}
 	inbound := &Inbound{
-		Adapter: inbound.NewAdapter(C.TypeHysteria2, tag),
+		Adapter: inboundAdapter.NewAdapter(C.TypeHysteria2, tag),
 		router:  router,
 		logger:  logger,
 		listener: listener.New(listener.Options{
@@ -180,7 +180,7 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 			}
 		}
 	}
-	hysteriaService, err := hysteria2.NewService[int](hysteria2.ServiceOptions{
+	hysteriaService, err := hysteria2.NewService[inboundAdapter.User](hysteria2.ServiceOptions{
 		Context:            ctx,
 		Logger:             logger,
 		BrutalDebug:        options.BrutalDebug,
@@ -210,17 +210,10 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 	if err != nil {
 		return nil, err
 	}
-	userList := make([]int, 0, len(options.Users))
-	userNameList := make([]string, 0, len(options.Users))
-	userPasswordList := make([]string, 0, len(options.Users))
-	for index, user := range options.Users {
-		userList = append(userList, index)
-		userNameList = append(userNameList, user.Name)
-		userPasswordList = append(userPasswordList, user.Password)
-	}
-	hysteriaService.UpdateUsers(userList, userPasswordList)
 	inbound.service = hysteriaService
-	inbound.userNameList = userNameList
+	if err := inbound.UpdateUsers(options.Users); err != nil {
+		return nil, err
+	}
 	return inbound, nil
 }
 
@@ -236,8 +229,8 @@ func (h *Inbound) NewConnectionEx(ctx context.Context, conn net.Conn, source M.S
 	metadata.Source = source
 	metadata.Destination = destination
 	h.logger.InfoContext(ctx, "inbound connection from ", metadata.Source)
-	userID, _ := auth.UserFromContext[int](ctx)
-	if userName := h.userNameList[userID]; userName != "" {
+	identity, _ := auth.UserFromContext[inboundAdapter.User](ctx)
+	if userName := identity.Name; userName != "" {
 		metadata.User = userName
 		h.logger.InfoContext(ctx, "[", userName, "] inbound connection to ", metadata.Destination)
 	} else {
@@ -258,8 +251,8 @@ func (h *Inbound) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn, 
 	metadata.Source = source
 	metadata.Destination = destination
 	h.logger.InfoContext(ctx, "inbound packet connection from ", metadata.Source)
-	userID, _ := auth.UserFromContext[int](ctx)
-	if userName := h.userNameList[userID]; userName != "" {
+	identity, _ := auth.UserFromContext[inboundAdapter.User](ctx)
+	if userName := identity.Name; userName != "" {
 		metadata.User = userName
 		h.logger.InfoContext(ctx, "[", userName, "] inbound packet connection to ", metadata.Destination)
 	} else {

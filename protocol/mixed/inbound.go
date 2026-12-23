@@ -3,6 +3,7 @@ package mixed
 import (
 	"context"
 	"net"
+	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -35,7 +36,7 @@ type Inbound struct {
 	router        adapter.ConnectionRouterEx
 	logger        log.ContextLogger
 	listener      *listener.Listener
-	authenticator *auth.Authenticator
+	authenticator atomic.Pointer[auth.Authenticator]
 	tlsConfig     tls.ServerConfig
 	udpTimeout    time.Duration
 }
@@ -48,12 +49,12 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 		udpTimeout = C.UDPTimeout
 	}
 	inbound := &Inbound{
-		Adapter:       inbound.NewAdapter(C.TypeMixed, tag),
-		router:        uot.NewRouter(router, logger),
-		logger:        logger,
-		authenticator: auth.NewAuthenticator(options.Users),
-		udpTimeout:    udpTimeout,
+		Adapter:    inbound.NewAdapter(C.TypeMixed, tag),
+		router:     uot.NewRouter(router, logger),
+		logger:     logger,
+		udpTimeout: udpTimeout,
 	}
+	inbound.authenticator.Store(auth.NewAuthenticator(options.Users))
 	if options.TLS != nil {
 		tlsConfig, err := tls.NewServerWithOptions(tls.ServerOptions{
 			Context:        ctx,
@@ -127,10 +128,10 @@ func (h *Inbound) newConnection(ctx context.Context, conn net.Conn, metadata ada
 	}
 	switch headerBytes[0] {
 	case socks4.Version, socks5.Version:
-		err = socks.HandleConnectionEx(ctx, conn, reader.Reader, h.authenticator, adapter.NewUpstreamHandler(metadata, h.newUserConnection, h.streamUserPacketConnection), h.listener, h.udpTimeout, metadata.Source, onClose)
+		err = socks.HandleConnectionEx(ctx, conn, reader.Reader, h.authenticator.Load(), adapter.NewUpstreamHandler(metadata, h.newUserConnection, h.streamUserPacketConnection), h.listener, h.udpTimeout, metadata.Source, onClose)
 		N.CloseOnHandshakeFailure(conn, onClose, err)
 	default:
-		err = http.HandleConnectionEx(ctx, conn, reader, h.authenticator, adapter.NewUpstreamHandler(metadata, h.newUserConnection, h.streamUserPacketConnection), metadata.Source, onClose)
+		err = http.HandleConnectionEx(ctx, conn, reader, h.authenticator.Load(), adapter.NewUpstreamHandler(metadata, h.newUserConnection, h.streamUserPacketConnection), metadata.Source, onClose)
 		if err != nil {
 			conn.Close()
 		}
@@ -145,7 +146,7 @@ func (h *Inbound) newUserConnection(ctx context.Context, conn net.Conn, metadata
 	metadata.Inbound = h.Tag()
 	metadata.InboundType = h.Type()
 	user, loaded := auth.UserFromContext[string](ctx)
-	if h.authenticator == nil || !loaded {
+	if !loaded {
 		h.logger.InfoContext(ctx, "inbound connection to ", metadata.Destination)
 		h.router.RouteConnectionEx(ctx, conn, metadata, onClose)
 		return
@@ -160,7 +161,7 @@ func (h *Inbound) streamUserPacketConnection(ctx context.Context, conn N.PacketC
 	metadata.InboundType = h.Type()
 	metadata.OriginDestination = M.SocksaddrFromNet(conn.LocalAddr()).Unwrap()
 	user, loaded := auth.UserFromContext[string](ctx)
-	if h.authenticator == nil || !loaded {
+	if !loaded {
 		if !metadata.Destination.IsValid() {
 			h.logger.InfoContext(ctx, "inbound packet connection")
 		} else {

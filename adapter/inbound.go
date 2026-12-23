@@ -49,6 +49,8 @@ type InboundRegistry interface {
 
 type InboundManager interface {
 	Lifecycle
+	Close() error
+	Remove(tag string) error
 	Inbounds() []Inbound
 	Get(tag string) (Inbound, bool)
 	Create(ctx context.Context, router Router, logger log.ContextLogger, tag string, inboundType string, options any) error
